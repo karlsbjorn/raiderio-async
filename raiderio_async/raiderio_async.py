@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+from aiohttp import TraceConfig
 from aiohttp_client_cache import SQLiteBackend
 from aiohttp_client_cache.session import CachedSession
 from aiolimiter import AsyncLimiter
@@ -7,10 +8,12 @@ from aiolimiter import AsyncLimiter
 
 class RaiderIO:
     def __init__(self, api_key: str | None = None):
-        self.limiter = AsyncLimiter(max_rate=300, time_period=60)
         self.api_key = api_key
-        if self.api_key:
-            self.limiter.max_rate = 1000
+        self.limiter = AsyncLimiter(max_rate=1000 if self.api_key else 300, time_period=60)
+
+        # Only fires for requests that hit the network, so cached responses don't use up the limit.
+        trace_config = TraceConfig()
+        trace_config.on_request_start.append(self._on_request_start)
 
         self.session = CachedSession(
             cache=SQLiteBackend(
@@ -18,7 +21,8 @@ class RaiderIO:
                 use_temp=True,
                 expire_after=timedelta(minutes=1),
                 allowed_codes=(200,),
-            )
+            ),
+            trace_configs=[trace_config],
         )
 
     async def __aenter__(self):
@@ -28,6 +32,9 @@ class RaiderIO:
         await self.session.delete_expired_responses()
         await self.session.close()
 
+    async def _on_request_start(self, session, trace_config_ctx, params) -> None:
+        await self.limiter.acquire()
+
     async def _get_resource(self, resource: str, params: dict):
         base = "https://raider.io"
         resource_url = f"{base}{resource}"
@@ -36,11 +43,8 @@ class RaiderIO:
         if self.api_key:
             params["access_key"] = self.api_key
 
-        async with self.limiter:
-            async with self.session.get(resource_url, params=params) as response:
-                if response.from_cache:
-                    await self.limiter.acquire(-1)
-                return await response.json()
+        async with self.session.get(resource_url, params=params) as response:
+            return await response.json()
 
     # Character APIs
 
