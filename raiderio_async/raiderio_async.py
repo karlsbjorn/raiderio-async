@@ -5,6 +5,8 @@ from aiohttp_client_cache import SQLiteBackend
 from aiohttp_client_cache.session import CachedSession
 from aiolimiter import AsyncLimiter
 
+from .errors import RaiderIOError, RateLimited, RequestBlocked
+
 
 class RaiderIO:
     def __init__(self, api_key: str | None = None):
@@ -44,6 +46,20 @@ class RaiderIO:
             params["access_key"] = self.api_key
 
         async with self.session.get(resource_url, params=params) as response:
+            if response.headers.get("Cf-Mitigated"):
+                raise RequestBlocked(resource, response.status)
+            if response.status == 429:
+                retry_after = response.headers.get("Retry-After", "")
+                raise RateLimited(
+                    resource,
+                    response.status,
+                    int(retry_after) if retry_after.isdecimal() else None,
+                )
+            if "json" not in response.headers.get("Content-Type", "").lower():
+                raise RaiderIOError(
+                    f"Expected JSON from {resource}, got something else (HTTP {response.status})",
+                    response.status,
+                )
             return await response.json()
 
     # Character APIs
